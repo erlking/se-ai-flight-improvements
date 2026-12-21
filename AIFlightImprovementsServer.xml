@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+
+    <!-- The ID of your plugin, never change this -->
+    <Id>3422DDB9-CE5C-42FD-B586-BF96E5D27FA1</Id>
+
+    <!-- Repository ID (owner/repo). Dev-folder builds use the local folder;
+         this identifies the plugin in the catalog. -->
+    <RepoId>erlking/se-ai-flight-improvements</RepoId>
+
+    <!-- The name of your plugin that will appear in the plugin list -->
+    <FriendlyName>Ai Flight Improvements</FriendlyName>
+
+    <!-- The author name that you want to appear in the plugin list -->
+    <Author>erlgrey</Author>
+
+    <!-- Optional tooltip for the plugin in the plugin list -->
+    <Tooltip>Makes AI Flight/Recorder block drone flights more reliable and smoother.</Tooltip>
+
+    <!-- Optional plugin description. If omitted, this will be the same as the Tooltip. 1000 characters max. -->
+    <Description>Server-side Harmony patches for the Space Engineers autopilot:
+
+- SmoothFlight: proportional velocity control replaces the vanilla bang-bang thrust (no more accelerate/decelerate oscillation at the speed limit); precision (docking) mode is smoothed too, with DockingAssist taking over the terminal connector approach.
+- DockingAssist: autonomously closes on the target connector, aligns, and fires Connect/weld so drones dock reliably instead of stalling or grinding into the hull.
+- StallGuard: force-advances recorder waypoints (playing their connector Lock action) when a drone stalls near them instead of hovering forever.
+- StuckSkipAction: restores waypoint actions that vanilla stuck-detection skips silently.
+- FreezeGuard: clears stale delayed actions that can freeze the autopilot permanently.
+
+All features are configurable (hot-reload) and scope-limited to recorder-driven, non-combat flight.</Description>
+
+    <!-- Only source code in the Directory entries listed in SourceDirectories is compiled. -->
+    <SourceDirectories>
+        <Directory>ServerPlugin</Directory>
+        <Directory>Shared</Directory>
+    </SourceDirectories>
+
+</PluginData>

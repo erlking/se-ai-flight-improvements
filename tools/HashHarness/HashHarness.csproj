@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>HashHarness</AssemblyName>
+    <RootNamespace>HashHarness</RootNamespace>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The exact hashing algorithm the plugin runtime uses (Shared/Tools/Hashing.cs) -->
+    <Compile Include="..\..\Shared\Tools\Hashing.cs" Link="Hashing.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="0Harmony">
+      <HintPath>..\..\magnetar\Libraries\MagnetarInterim\0Harmony.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>
