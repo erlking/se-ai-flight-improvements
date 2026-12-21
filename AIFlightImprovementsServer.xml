@@ -9,7 +9,7 @@
     <RepoId>erlking/se-ai-flight-improvements</RepoId>
 
     <!-- The name of your plugin that will appear in the plugin list -->
-    <FriendlyName>Ai Flight Improvements</FriendlyName>
+    <FriendlyName>AI Flight Improvements</FriendlyName>
 
     <!-- The author name that you want to appear in the plugin list -->
     <Author>erlgrey</Author>
