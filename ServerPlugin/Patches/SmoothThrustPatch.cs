@@ -366,30 +366,96 @@ public static class SmoothThrustPatch
                 // the config brake it was tuned with (recorderDockLeg above).
                 if (!recorderDockLeg)
                     decel = Math.Min(decel, ShedDecelMps2);
-                // Stop margin: v = sqrt(2*a*d) makes the stopping distance exactly the
-                // remaining distance, so any deceleration lag crosses the waypoint and the
-                // ship gets pulled back (observed: 40 m/s passages at the basic-mission
-                // handoff waypoint). Braking against d - margin leaves the ship stopped
-                // short of the point, with the align/hold logic creeping it on.
-                desiredSpeed = Math.Min(maxSpeed, Math.Sqrt(2.0 * decel * Math.Max(0.0, dist - WaypointStopMarginM)));
+                if (!__instance.WaypointsFromPathRecorder)
+                {
+                    // === AI Basic (non-recorder) role-specific waypoint profiles ===
+                    // Verified against the DS 1.211.19 MyAutopilotComponent decompile:
+                    //  - arrival is distance-only (IsInStoppingDistance: dist <
+                    //    GetWaypointAdvanceDistance, no speed gate), so a fly-through
+                    //    still triggers the point;
+                    //  - OneWay advances the waypoint index without popping the list,
+                    //    so wpIdx==0 is the start, isLast is the end, and the full path
+                    //    is visible for the turn-angle lookahead below;
+                    //  - the middle/start arrival radius is small (GridSize*3 or the
+                    //    configured threshold). That is why braking to 0 at the 6 m stop
+                    //    margin + the 1 m/s velocity-gated floor made the drone crawl and
+                    //    chatter into every point.
+                    // Start/middle waypoints are now flown through at a turn-limited pass
+                    // speed (never a full stop); the final waypoint decelerates smoothly
+                    // to a low-speed arrival. The backward-pass stoppability bound + the
+                    // cross-track guard keep the pass inside the turn radius / arrival
+                    // sphere so points are not missed - the orbit lesson above still
+                    // applies: this is a turn, not a cruise. Recorder paths (else branch)
+                    // keep the existing profile byte-for-byte.
+                    int wpIdx = waypoints.IndexOf(waypoint);
+                    bool isEndWp = isLast;
+                    bool isStartWp = wpIdx == 0 && !isEndWp;
+                    if (!isEndWp)
+                    {
+                        // Start / middle: fly through at vPass (turn-angle limited, with a
+                        // lower bound from downstream stoppability). The curve targets vPass
+                        // at the point instead of 0 - no stop margin, no creep floor.
+                        double vPass = ComputeBasicPassSpeed(
+                            waypoints, wpIdx, block.PositionComp.GetPosition(), decel, isStartWp);
+                        desiredSpeed = Math.Min(maxSpeed, Math.Sqrt(vPass * vPass + 2.0 * decel * dist));
 
-                // Near-waypoint speed caps: the sqrt curve assumes the brake tracks it
-                // instantly; with the MaxAccel cap (12 m/s^2) and the turn needed to
-                // face a waypoint behind, late braking saturates and the ship arrives
-                // fast anyway (observed: 61 m/s at 118 m agl turning into a ground slam
-                // past the basic handoff on a return leg). Band the approach speed so
-                // arrival is slow regardless of tracking lag.
-                double nearCap = dist < 25.0 ? 8.0 : (dist < 60.0 ? 15.0 : (dist < 120.0 ? 25.0 : double.MaxValue));
-                desiredSpeed = Math.Min(desiredSpeed, nearCap);
+                        // Cross-track guard: if the lateral drift is too large to cancel
+                        // before reaching the point, cap the speed so the drone can still
+                        // enter the (small) arrival sphere instead of missing it wide.
+                        if (vPass > 0.0)
+                        {
+                            Vector3D dirUnit = delta / dist;
+                            double vAlong = Vector3D.Dot(relativeVelocity, dirUnit);
+                            double vLat = (relativeVelocity - dirUnit * vAlong).Length();
+                            if (vLat > 0.75)
+                            {
+                                double latBrakeCap = (dist * decel) / (1.5 * vLat);
+                                desiredSpeed = Math.Min(desiredSpeed, Math.Max(BasicMiddleMinPassMps, latBrakeCap));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // End waypoint: decelerate smoothly to BasicEndEntryMps at the point
+                        // (no 0-at-6m, no 1 m/s chatter). Vanilla triggers the final wp on
+                        // reach, so a smooth low-speed arrival flows into the landing
+                        // recorder / DockingAssist handoff. The far-range cap stays as the
+                        // backstop against the historical hot arrivals (40-61 m/s ground
+                        // slams on the return leg).
+                        desiredSpeed = Math.Min(
+                            maxSpeed, Math.Sqrt(BasicEndEntryMps * BasicEndEntryMps + 2.0 * decel * dist));
+                        double endNearCap = dist < 60.0 ? 15.0 : (dist < 120.0 ? 25.0 : double.MaxValue);
+                        desiredSpeed = Math.Min(desiredSpeed, endNearCap);
+                    }
+                }
+                else
+                {
+                    // === Recorder path: existing profile, unchanged ===
+                    // Stop margin: v = sqrt(2*a*d) makes the stopping distance exactly the
+                    // remaining distance, so any deceleration lag crosses the waypoint and the
+                    // ship gets pulled back (observed: 40 m/s passages at the basic-mission
+                    // handoff waypoint). Braking against d - margin leaves the ship stopped
+                    // short of the point, with the align/hold logic creeping it on.
+                    desiredSpeed = Math.Min(maxSpeed, Math.Sqrt(2.0 * decel * Math.Max(0.0, dist - WaypointStopMarginM)));
 
-                // Creep-on floor: the stop margin must not become a hard stop short of
-                // the waypoint. Waypoint toolbar actions and the recorder/assist reach
-                // triggers fire on REACH, so halting margin metres out freezes the ship
-                // in front of the point with its actions never firing (observed: drone
-                // frozen before the basic handoff waypoint). Once nearly stopped inside
-                // margin + 4 m, creep onto the point at 1 m/s.
-                if (dist <= WaypointStopMarginM + 4.0 && relativeVelocity.Length() < 1.0)
-                    desiredSpeed = Math.Max(desiredSpeed, 1.0);
+                    // Near-waypoint speed caps: the sqrt curve assumes the brake tracks it
+                    // instantly; with the MaxAccel cap (12 m/s^2) and the turn needed to
+                    // face a waypoint behind, late braking saturates and the ship arrives
+                    // fast anyway (observed: 61 m/s at 118 m agl turning into a ground slam
+                    // past the basic handoff on a return leg). Band the approach speed so
+                    // arrival is slow regardless of tracking lag.
+                    double nearCap = dist < 25.0 ? 8.0 : (dist < 60.0 ? 15.0 : (dist < 120.0 ? 25.0 : double.MaxValue));
+                    desiredSpeed = Math.Min(desiredSpeed, nearCap);
+
+                    // Creep-on floor: the stop margin must not become a hard stop short of
+                    // the waypoint. Waypoint toolbar actions and the recorder/assist reach
+                    // triggers fire on REACH, so halting margin metres out freezes the ship
+                    // in front of the point with its actions never firing (observed: drone
+                    // frozen before the basic handoff waypoint). Once nearly stopped inside
+                    // margin + 4 m, creep onto the point at 1 m/s.
+                    if (dist <= WaypointStopMarginM + 4.0 && relativeVelocity.Length() < 1.0)
+                        desiredSpeed = Math.Max(desiredSpeed, 1.0);
+                }
 
                 // Passed-and-receding brake: once the ship is clearly moving AWAY from the
                 // current waypoint (overshot it), the sqrt curve above would grow again with
@@ -836,6 +902,66 @@ public static class SmoothThrustPatch
     // recorded path and DockingAssist own the geometry, and a climb offset fighting a
     // slow descent produces a vertical limit cycle instead of terrain safety.
     private const double ClimbChannelMinSpeedMps = 5.0;
+
+    // --- AI Basic (non-recorder) waypoint-traversal tunables ---
+    // Fly-through pass speeds for start/middle waypoints + a smooth final-waypoint arrival.
+    // These replace the recorder-style "brake to 0 at the 6 m stop margin + 1 m/s creep
+    // floor" on AI Basic paths, which made the drone crawl/chatter into every point.
+    // Conservative defaults - raise BasicMiddleMaxPassMps after live testing if clean
+    // passes are observed. The turn-angle limit + backward-pass stoppability + cross-track
+    // guard are the real anti-orbit safety; the max is just a ceiling.
+    private const double BasicMiddleMaxPassMps = 35.0;  // straight-through ceiling
+    private const double BasicMiddleMinPassMps = 6.0;   // hairpin / 180-deg floor
+    private const double BasicStartPassMps     = 10.0;  // controlled pass at the first wp
+    private const double BasicTurnTimeBudgetS  = 6.0;   // seconds to redirect the velocity vector
+    private const double BasicEndEntryMps      = 3.5;   // target speed at the final wp (no crawl)
+
+    // Turn-angle-limited pass speed for an AI Basic (non-recorder) start/middle waypoint.
+    // A backward pass from the final waypoint (v=0) propagates the stoppability bound
+    // backwards, so the pass speed never promises more than the ship can bleed off before
+    // the next turn or the final stop. At each waypoint the turn limits the speed via
+    // |dV| = 2*v*sin(theta/2) <= decel * timeBudget. Feasible on DS 1.211.19: the OneWay
+    // autopilot keeps the full waypoint list intact (index-advanced, never popped) and
+    // RelatedCoordsOriginal is valid world coordinates (the terrain lookahead already reads
+    // it). Returns 0.0 for the final waypoint (brake to stop) or a bad index.
+    private static double ComputeBasicPassSpeed(
+        List<MyAutopilotWaypoint> waypoints, int wpIdx, Vector3D shipPos, double decel, bool isStart)
+    {
+        int lastIdx = waypoints.Count - 1;
+        if (wpIdx < 0 || wpIdx >= lastIdx)
+            return 0.0;
+
+        double vNext = 0.0;
+        for (int k = lastIdx - 1; k >= wpIdx; k--)
+        {
+            Vector3D wk = waypoints[k].RelatedCoordsOriginal;
+            Vector3D wNext = waypoints[k + 1].RelatedCoordsOriginal;
+            Vector3D wPrev = k == wpIdx ? shipPos : waypoints[k - 1].RelatedCoordsOriginal;
+
+            Vector3D inVec = wk - wPrev;
+            Vector3D outVec = wNext - wk;
+            double inLen = inVec.Length();
+            double outLen = outVec.Length();
+
+            double vCorner = BasicMiddleMaxPassMps;
+            if (inLen > 1.0 && outLen > 1.0)
+            {
+                double cosTheta = Math.Clamp(Vector3D.Dot(inVec / inLen, outVec / outLen), -1.0, 1.0);
+                double theta = Math.Acos(cosTheta);
+                double sinHalf = Math.Sin(theta * 0.5);
+                if (sinHalf > 1.0E-3)
+                    vCorner = (decel * BasicTurnTimeBudgetS) / (2.0 * sinHalf);
+                vCorner = Math.Clamp(vCorner, BasicMiddleMinPassMps, BasicMiddleMaxPassMps);
+            }
+
+            if (k == wpIdx && isStart)
+                vCorner = Math.Min(vCorner, BasicStartPassMps);
+
+            double vStopForNext = Math.Sqrt(vNext * vNext + 2.0 * decel * outLen);
+            vNext = Math.Min(vCorner, vStopForNext);
+        }
+        return vNext;
+    }
 
     // True when the remaining recorded path ends on a docking waypoint (a toolbar action
     // with ActionId Lock/SwitchLock, exactly what the recorder captures for a connector
