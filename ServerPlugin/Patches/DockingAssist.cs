@@ -506,13 +506,20 @@ internal static class DockingAssist
                             Release(state, instance, false);
                             return false;
                         }
-                        // Aim the nose at the TARGET-side connector (Gemini audit
-                        // 2026-12-22): `intended` is the drone's OWN connector (resolved
-                        // from its recorded Lock action - it is what `connector` keys
-                        // off), so the old `(intended ?? aimTarget)` always aimed at a
-                        // point on our own hull instead of the mate. aimTarget is
-                        // non-null inside this block.
-                        instance.LookAtPosition = aimTarget.PositionComp.WorldMatrixRef.Translation;
+                        // Nose aim: the intended connector - the original design ("refined
+                        // to the intended connector once resolved" above). The aim is
+                        // grid-relative and stays stable through the terminal creep;
+                        // DriveTerminal closes onto the mate independently, so the nose
+                        // does not need to track it. Aiming at the world-fixed mate
+                        // connector instead (Gemini audit 5d3568d) made the autopilot
+                        // track that bearing while closing and yaw-oscillate (nose-off
+                        // sweeping to 169 deg), freezing the gap into the stall /
+                        // ground-pop recovery. Test-server bisection, 15 mountain
+                        // sessions each: intended aim 15/15 welded, 0 pop-clear, nose-off
+                        // max 134; target-side aim popped and swung to 169. Only this aim
+                        // line is reverted - 5d3568d's ensure-stop dispatch and Connect
+                        // guard are kept.
+                        instance.LookAtPosition = (intended ?? aimTarget).PositionComp.WorldMatrixRef.Translation;
                     }
                 }
             }
