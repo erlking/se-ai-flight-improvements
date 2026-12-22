@@ -167,6 +167,19 @@ public static class LoopStallWatchdog
                 States.Add(instance, state);
             }
 
+            // Autopilot-enabled gate (review 2026-12-21, hub PR #262): the watchdog used
+            // to act on any parked grid carrying a path recorder, even one a player is
+            // flying manually or that never flew at all. Only grids whose autopilot is
+            // still enabled are eligible; the far branch additionally requires a flight
+            // seen this session (MissionSeenMs below).
+            if (!IsAutopilotEnabled(instance))
+            {
+                state.StallSinceMs = 0;
+                state.FarStallSinceMs = 0;
+                ResetConvWindow(state);
+                return;
+            }
+
             // DockingAssist owning the terminal is not "stranded": playback is stopped
             // (zero waypoints), the drone is unmated and slow BY DESIGN - the exact
             // stranded signature. Without this guard the watchdog replayed the landing
@@ -235,15 +248,24 @@ public static class LoopStallWatchdog
             // approaching and not moving, so it is stranded. Covers mid-air divergence strands
             // (700-1000 m out, recorder path still loaded) and near-base strands alike (e.g.
             // hovering ~100 m short of a connector after a leg). The recorder path is often still
-            // loaded, so this runs before the near branch's "path loaded = alive" gate. Unlike the
-            // near branch it does NOT require MissionSeen: a grid idle and far from every connector
-            // is abnormal whatever its session history, and skipping the gate also recovers a
-            // stranding that predates a server restart. The sustained window plus the mated/DA/
-            // moving exclusions keep it off normal flight; between-legs pauses are brief and near.
+            // loaded, so this runs before the near branch's "path loaded = alive" gate. Like the
+            // near branch it requires MissionSeen (review 2026-12-21, hub PR #262): a grid that
+            // never flew a path this session is a legitimate park, not a stranding - the old
+            // history-free variant replayed recorders on ANY parked grid carrying one (a drone
+            // parked on open ground took off by itself after two idle minutes). The sustained
+            // window plus the mated/DA/moving exclusions keep it off normal flight; between-legs
+            // pauses are brief and near.
             if (spd <= StrandedSpeedMps)
             {
                 if (farFromConnectors)
                 {
+                    // Session-history gate: only grids the plugin saw flying a path this
+                    // session are eligible for the far-strand recovery.
+                    if (state.MissionSeenMs == 0)
+                    {
+                        state.FarStallSinceMs = 0;
+                        return;
+                    }
                     // Near-strand window is irrelevant while far from every connector.
                     state.StallSinceMs = 0;
                     if (state.FarStallSinceMs == 0)
@@ -479,22 +501,27 @@ public static class LoopStallWatchdog
             bool nearConn = state.HasNearestConnPos && state.NearestConnDistM < UndockedNearConnM;
             if (nearConn)
             {
-                // Stop the playing recorder FIRST - a playing recorder reasserts its Task and
-                // overrides the basic mission (one active Task component per grid, 2026-12-18).
-                if (GameAccess.StopPathRecorderPlayback(grid, out string stoppedName, out string stopNote))
-                    Log.Info(null, "LoopStallWatchdog: stopped recorder playback '{0}' to free the Task slot ({1}).", stoppedName, stopNote);
-
                 BasicCandidate chosen = ChooseBasicMission(grid, dronePos, out string rule, out string chosenName);
                 // Enabling an ALREADY-active task is a no-op that leaves the drone pathless;
                 // fall through to the replay in that case instead of returning.
-                if (chosen != null && !chosen.Active && SetAiActivated(chosen.AiComponent, true))
+                if (chosen != null && !chosen.Active)
                 {
-                    gk.TaskAttempts++;
-                    gk.LastKickMs = nowMs;
-                    state.FarStallSinceMs = 0;
-                    Log.Info(null, "LoopStallWatchdog: grid '{0}' undocked near a connector ({1} m) - enabled AI Basic task '{2}' (rule: {3}) to advance the loop.",
-                        grid.DisplayName, state.NearestConnDistM.ToString("F0"), chosenName, rule);
-                    return;
+                    // Stop the playing recorder FIRST - a playing recorder reasserts its Task and
+                    // overrides the basic mission (one active Task component per grid, 2026-12-18).
+                    // Only when a mission enable is actually about to run (review 2026-12-21,
+                    // hub PR #262): with no mission block there is no Task slot to free.
+                    if (GameAccess.StopPathRecorderPlayback(grid, out string stoppedName, out string stopNote))
+                        Log.Info(null, "LoopStallWatchdog: stopped recorder playback '{0}' to free the Task slot ({1}).", stoppedName, stopNote);
+
+                    if (SetAiActivated(chosen.AiComponent, true))
+                    {
+                        gk.TaskAttempts++;
+                        gk.LastKickMs = nowMs;
+                        state.FarStallSinceMs = 0;
+                        Log.Info(null, "LoopStallWatchdog: grid '{0}' undocked near a connector ({1} m) - enabled AI Basic task '{2}' (rule: {3}) to advance the loop.",
+                            grid.DisplayName, state.NearestConnDistM.ToString("F0"), chosenName, rule);
+                        return;
+                    }
                 }
                 // No basic-mission block (or activation failed): fall through to the replay.
             }
@@ -503,10 +530,6 @@ public static class LoopStallWatchdog
         }
 
         // === In-domain (or fallback): replay the failing / nearest landing recorder ===
-        // Deactivate any active basic mission first: a played recorder and an active
-        // mission fight over the single Task slot (observed 2026-12-20: five divergence
-        // kicks right after a landing replay with the mission still active).
-        DeactivateBasicMissions(grid);
         MyTerminalBlock target = FindPlayingRecorder(grid);
         string how = "failing (still playing)";
         if (target == null)
@@ -516,6 +539,12 @@ public static class LoopStallWatchdog
         }
         if (target == null)
             return;
+        // Deactivate any active basic mission once a replay is guaranteed to run (review
+        // 2026-12-21, hub PR #262 - the old order deactivated missions even when no
+        // recorder was found and the recovery then no-oped): a played recorder and an
+        // active mission fight over the single Task slot (observed 2026-12-20: five
+        // divergence kicks right after a landing replay with the mission still active).
+        DeactivateBasicMissions(grid);
 
         object comp = target.GetType().GetProperty("PathRecorderComponent")?.GetValue(target);
         if (comp == null)
@@ -545,6 +574,24 @@ public static class LoopStallWatchdog
                 return true;
         }
         return false;
+    }
+
+    // Autopilot-enabled gate (review 2026-12-21, hub PR #262): MyAutopilotComponent
+    // exposes the AP on/off state as a public Sync<bool> field; an unreadable value
+    // counts as disabled - the watchdog never acts on a grid it cannot verify.
+    private static bool IsAutopilotEnabled(MyAutopilotComponent instance)
+    {
+        try
+        {
+            object sync = instance.AutoPilotEnabled;
+            if (sync == null)
+                return false;
+            return GameAccess.GetSyncValue(sync) is bool enabled && enabled;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // Deactivate all basic-mission tasks so a recorder replay owns the single Task slot.

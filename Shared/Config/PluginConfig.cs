@@ -86,8 +86,8 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [BoolOption("Recorded-orientation tracking (PRE on): on recorder paths with PRE/docking mode on, keep the nose along the current waypoint's recorded forward via the LookAtPosition hook - defeats vanilla's waypoint-radius attitude freeze, which otherwise sticks the entry pose through the whole dense recorder phase. OFF (default): vanilla free attitude. Turn ON only with a COHERENT recording: contradictory per-waypoint attitudes make the gyro chase flipping targets at creep speed and grind the hull (observed 2026-12-18: rec bounced 142->8->59->70 deg in 9 s, ship ended up on the ground). Re-record the landing path nose-at-connector first.")]
     public bool RecorderOrientationTracking { get; set => SetField(ref field, value); } = false;
 
-    [BoolOption("Loop stall watchdog: when a grid that has flown a mission this session sits unmated, idle and near another grid's connector with no path loaded (a stranded loop), replay its landing recorder so an unattended loop recovers. Default ON.")]
-    public bool LoopStallWatchdog { get; set => SetField(ref field, value); } = true;
+    [BoolOption("Loop stall watchdog: when a grid that flew a recorder path this session (autopilot still enabled) sits unmated, idle and far from every connector with no path loaded (a stranded loop), replay its landing recorder or enable its AI Basic mission so an unattended loop recovers. Never touches grids that never flew this session, parked-from-spawn grids or combat drones. Default OFF.")]
+    public bool LoopStallWatchdog { get; set => SetField(ref field, value); } = false;
 
     [DoubleOption(30.0, 600.0, "How long (seconds) the stranded condition must persist before the watchdog replays the landing recorder.")]
     public double LoopStallWatchdogDelaySec { get; set => SetField(ref field, value); } = 120.0;
