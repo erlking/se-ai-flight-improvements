@@ -41,8 +41,9 @@ namespace AiFlightImprovements.Patches;
 // Vanilla behavior is kept when collision avoidance modified the path (the plugin also
 // releases its damper vref at that handoff, so CA's brake/redirect actually actuates —
 // a stale cruise vref would otherwise cancel CA's emergency-brake semantics), a combat AI
-// is active (AutomaticBehaviour or custom movement function), or the drone is in WorkArea
-// mode. Precision (docking) mode is NOT skipped: vanilla docking braking is coast-only
+// is active (AutomaticBehaviour, the grid's combat-AI state, or a custom movement
+// function), or the drone is in WorkArea mode. Precision (docking) mode is NOT
+// skipped: vanilla docking braking is coast-only
 // (it cuts thrust near the target but never counter-thrusts), which slams the drone into
 // the target once stalls are resolved; the proportional controller below brakes softly
 // instead. Any internal error falls back to vanilla.
@@ -71,6 +72,19 @@ public static class SmoothThrustPatch
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MyAutopilotComponent, SkipLogEntry> s_skipLogMs =
         new System.Runtime.CompilerServices.ConditionalWeakTable<MyAutopilotComponent, SkipLogEntry>();
 
+    // LookAtPosition ownership (review 2026-12-21, hub PR #262): combat AI aims through
+    // the same public channel (MyAiBlockSystem.SetLookAtPosition) and PB scripts set it
+    // via IMyFlightMovementBlock.LookAtPosition; the old every-tick LookAtPosition=null
+    // wipe destroyed both. Track the value THIS plugin wrote and only clear it while it
+    // is still there - same ownership scoping as the dampener vref in s_drives.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MyAutopilotComponent, LookAtWrite> s_lookAtWrites =
+        new System.Runtime.CompilerServices.ConditionalWeakTable<MyAutopilotComponent, LookAtWrite>();
+
+    private sealed class LookAtWrite
+    {
+        public Vector3D? Value;
+    }
+
     private static void LogSkip(MyAutopilotComponent instance, string reason)
     {
         if (Config == null || !Config.VerboseLogging) return;
@@ -83,6 +97,23 @@ public static class SmoothThrustPatch
         if (now - entry.Ms < 10000) return;
         entry.Ms = now;
         Log.Info("SmoothThrust: smoothing skipped this tick ({0})", reason);
+    }
+
+    // Combat-AI detection (review 2026-12-21, hub PR #262): MyAiBlockSystem tracks the
+    // grid's AI blocks and flags the combat state; the offensive/defensive combat
+    // components set it (SetCombatState) while they drive the autopilot. Null-safe:
+    // no grid, no grid systems or no AI block system -> not combat.
+    private static bool IsGridCombatActive(MyAutopilotComponent instance)
+    {
+        try
+        {
+            MyCubeGrid grid = GameAccess.GetBlockRef(instance)?.CubeGrid;
+            return grid?.GridSystems?.AiBlockSystem?.CombatStateActive == true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private sealed class DriveState
@@ -169,6 +200,18 @@ public static class SmoothThrustPatch
         if (__instance.AutomaticBehaviour != null)
         {
             LogSkip(__instance, "automatic behaviour active");
+            return true;
+        }
+        // Combat gate, part 2 (review 2026-12-21, hub PR #262): AutomaticBehaviour is
+        // hard-coded null on AI flight blocks (MyFlightMovementBlock, DS 1.211.19), so
+        // AI combat drones slipped through - Offensive Hit-and-Run / Circle-Orbit fly
+        // FlightMode.OneWay with no custom movement function and their thrust goes
+        // through this controller. The game's own combat flag on the grid's AI block
+        // system (MyAiBlockSystem.CombatStateActive, set by the combat components via
+        // SetCombatState while they drive the autopilot) catches them.
+        if (IsGridCombatActive(__instance))
+        {
+            LogSkip(__instance, "combat AI task active");
             return true;
         }
 
@@ -281,11 +324,24 @@ public static class SmoothThrustPatch
                     Vector3D recFwd = waypoint.RelativeMatrix != MatrixD.Zero
                         ? waypoint.RelativeMatrix.Forward
                         : (dist > 1.0E-06 ? delta / dist : Vector3D.Forward);
-                    __instance.LookAtPosition =
-                        waypoint.RelatedCoordsOriginal + recFwd * RecorderLookAheadM;
+                    Vector3D recLookAt = waypoint.RelatedCoordsOriginal + recFwd * RecorderLookAheadM;
+                    __instance.LookAtPosition = recLookAt;
+                    if (!s_lookAtWrites.TryGetValue(__instance, out LookAtWrite lookAt))
+                    {
+                        lookAt = new LookAtWrite();
+                        s_lookAtWrites.Add(__instance, lookAt);
+                    }
+                    lookAt.Value = recLookAt;
                 }
-                else
+                else if (s_lookAtWrites.TryGetValue(__instance, out LookAtWrite staleLookAt)
+                    && __instance.LookAtPosition == staleLookAt.Value)
+                {
+                    // Only clear an aim point this plugin wrote last and nobody has
+                    // replaced since: a combat-AI or PB-scripted LookAtPosition differs
+                    // and belongs to its owner (review 2026-12-21, hub PR #262).
                     __instance.LookAtPosition = null;
+                    s_lookAtWrites.Remove(__instance);
+                }
             }
 
             if (dist > 1.0E-06 && mode != FlightMode.Circle && mode != FlightMode.Patrol)
@@ -578,8 +634,8 @@ public static class SmoothThrustPatch
             // skip ComputeTerrainLookaheadRatio. Reading that uninitialized sentinel as blind
             // deadlocked a slow drone (2026-12-18 22:44 UTC): it decelerates below the gate
             // near a waypoint, the lookahead stops running, minAgl stays MaxValue, terrainBlind
-            // latches, and the descent clamp below zeroes Y - the descent axis on this planet
-            // (GravityWorld is mostly -Y) - forever (desSpd 4-12 vs desVel ~0.4, dist frozen)
+            // latches, and the descent clamp below zeroes the commanded descent - forever
+            // (desSpd 4-12 vs desVel ~0.4, dist frozen)
             // until vanilla stuck-skips the whole path away. Gate on corridorM, which ONLY
             // ComputeTerrainLookaheadRatio sets: blind means a real corridor was sampled and
             // EVERY sample came back no-data. A genuine fetch failure on a live corridor still
@@ -587,15 +643,32 @@ public static class SmoothThrustPatch
             // corridor and every sample blind - so ground-strike protection is preserved.
             bool terrainBlind = config.SmoothFlightTerrainLookahead
                 && corridorM > 1e-6 && minAglM == float.MaxValue;
-            if ((rawLookahead > 0f || terrainBlind) && desiredVelocity.Y < 0.0)
+            // Gravity-direction descent clamp (review 2026-12-21, hub PR #262): world -Y is
+            // not "down" off the test planet - the old desiredVelocity.Y scaling clamped
+            // arbitrary horizontal/upward components near terrain everywhere else, and in a
+            // planetless world every heightmap sample is blind, so any -Y motion within
+            // 250 m of a waypoint was zeroed. Scale the descent component along the actual
+            // gravity direction instead, and skip the whole clamp (descent scaling AND the
+            // blind speed cap) when there is no gravity well: GetGravityUp returns Zero
+            // off-planet.
+            Vector3D gravityUp = GameAccess.GetGravityUp(__instance);
+            bool hasGravityWell = gravityUp.LengthSquared() > 0.5;
+            if (hasGravityWell && (rawLookahead > 0f || terrainBlind))
             {
-                float bufM = (float)Math.Max(config.SmoothFlightTerrainClearanceM, 0.0);
-                float clearFactor = terrainBlind
-                    ? (dist < 250.0 ? 0.0f : 1.0f)
-                    : (float)Math.Clamp((minAglM - 2.0) / Math.Max(bufM - 2.0, 1.0), 0.0, 1.0);
-                desiredVelocity.Y *= clearFactor;
+                Vector3D down = -gravityUp;
+                double descentMps = Vector3D.Dot(desiredVelocity, down);
+                if (descentMps > 0.0)
+                {
+                    float bufM = (float)Math.Max(config.SmoothFlightTerrainClearanceM, 0.0);
+                    float clearFactor = terrainBlind
+                        ? (dist < 250.0 ? 0.0f : 1.0f)
+                        : (float)Math.Clamp((minAglM - 2.0) / Math.Max(bufM - 2.0, 1.0), 0.0, 1.0);
+                    // Remove only the fraction (1 - clearFactor) of the descent component;
+                    // horizontal and upward motion is untouched whatever the world axis.
+                    desiredVelocity = desiredVelocity - down * (descentMps * (1.0 - clearFactor));
+                }
             }
-            if (terrainBlind && dist < 120.0 && desiredSpeed > 12.0)
+            if (hasGravityWell && terrainBlind && dist < 120.0 && desiredSpeed > 12.0)
                 desiredSpeed = 12.0;
 
             Vector3D velocityError = desiredVelocity - relativeVelocity;
