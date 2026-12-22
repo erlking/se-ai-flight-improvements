@@ -190,16 +190,19 @@ public static class SmoothThrustPatch
         if (GameAccess.CustomMovementFunction.GetValue(__instance) != null)
         {
             LogSkip(__instance, "custom movement function");
+            ReleaseStaleDriveVref(__instance);
             return true;
         }
         if (__instance.CurrentFlightMode == FlightMode.WorkArea)
         {
             LogSkip(__instance, "work area mode");
+            ReleaseStaleDriveVref(__instance);
             return true;
         }
         if (__instance.AutomaticBehaviour != null)
         {
             LogSkip(__instance, "automatic behaviour active");
+            ReleaseStaleDriveVref(__instance);
             return true;
         }
         // Combat gate, part 2 (review 2026-12-21, hub PR #262): AutomaticBehaviour is
@@ -212,6 +215,10 @@ public static class SmoothThrustPatch
         if (IsGridCombatActive(__instance))
         {
             LogSkip(__instance, "combat AI task active");
+            // Release the cruise vref before handing the dampener channel to the combat
+            // AI (Gemini audit 2026-12-22): a stale cruise reference otherwise keeps
+            // drifting the grid toward the old waypoint while combat flies.
+            ReleaseStaleDriveVref(__instance);
             return true;
         }
 
@@ -498,6 +505,12 @@ public static class SmoothThrustPatch
             float capability = 1f;
             double corridorM = 0.0;
             float minAglM = float.MaxValue;
+            // Gravity direction shared by the climb channel and the dive protection below
+            // (hoisted so both use one query per tick). Zero outside natural gravity wells
+            // (deep space, planetless worlds): the lookahead then skips its heightmap
+            // sampling entirely and the descent clamp stands down (Gemini audit 2026-12-22).
+            Vector3D gravityUp = GameAccess.GetGravityUp(__instance);
+            bool hasGravityWell = gravityUp.LengthSquared() > 0.5;
             // Speed gate: below ClimbChannelMinSpeedMps the approach curve (and
             // DockingAssist once engaged) own the geometry. A band/lookahead climb
             // fighting a slow descent closes into a limit cycle: observed as ~5 s
@@ -530,7 +543,7 @@ public static class SmoothThrustPatch
                 // MH=25, CA on). The lookahead takes over the climb channel only when it demands
                 // more than the band; both share one offset so they never stack.
 
-                if (config.SmoothFlightTerrainLookahead && !terminalDock)
+                if (hasGravityWell && config.SmoothFlightTerrainLookahead && !terminalDock)
                 {
                     // Corridor follows the recorded path from the current waypoint on.
                     // Per-call locals: SE ticks grids on worker threads and a shared
@@ -560,16 +573,10 @@ public static class SmoothThrustPatch
                         lookaheadRatio = rawLookahead * capability;
                     }
                 }
-                if (lookaheadRatio > climbRatio)
+                if (lookaheadRatio > climbRatio && hasGravityWell)
                 {
-                    // Resolve the up-vector only when the lookahead actually wins the climb
-                    // channel — keeps the per-tick sampling path reflection-free.
-                    Vector3D lookUp = GameAccess.GetGravityUp(__instance);
-                    if (lookUp.LengthSquared() > 0.5)
-                    {
-                        climbRatio = lookaheadRatio;
-                        climbUp = lookUp;
-                    }
+                    climbRatio = lookaheadRatio;
+                    climbUp = gravityUp;
                 }
 
                 if (climbRatio > 0f && climbUp.LengthSquared() > 0.5)
@@ -650,9 +657,8 @@ public static class SmoothThrustPatch
             // 250 m of a waypoint was zeroed. Scale the descent component along the actual
             // gravity direction instead, and skip the whole clamp (descent scaling AND the
             // blind speed cap) when there is no gravity well: GetGravityUp returns Zero
-            // off-planet.
-            Vector3D gravityUp = GameAccess.GetGravityUp(__instance);
-            bool hasGravityWell = gravityUp.LengthSquared() > 0.5;
+            // off-planet (natural-gravity query - Gemini audit 2026-12-22 made that true;
+            // the old PlanetCoordInformation read faked +Y up off-planet).
             if (hasGravityWell && (rawLookahead > 0f || terrainBlind))
             {
                 Vector3D down = -gravityUp;
@@ -668,8 +674,19 @@ public static class SmoothThrustPatch
                     desiredVelocity = desiredVelocity - down * (descentMps * (1.0 - clearFactor));
                 }
             }
-            if (hasGravityWell && terrainBlind && dist < 120.0 && desiredSpeed > 12.0)
-                desiredSpeed = 12.0;
+            // Blind speed cap (Gemini audit 2026-12-22): the old form assigned
+            // desiredSpeed AFTER desiredVelocity had already been computed from it
+            // (desiredVelocity = DirSmooth * desiredSpeed above), so the 12 m/s cap never
+            // touched the commanded velocity - it only skewed the command trace. Cap the
+            // velocity magnitude itself; desiredSpeed stays in sync for the trace.
+            if (hasGravityWell && terrainBlind && dist < 120.0)
+            {
+                if (desiredSpeed > 12.0)
+                    desiredSpeed = 12.0;
+                double desVelLen = desiredVelocity.Length();
+                if (desVelLen > 12.0)
+                    desiredVelocity *= 12.0 / desVelLen;
+            }
 
             Vector3D velocityError = desiredVelocity - relativeVelocity;
             Vector3D accelCommand = velocityError * config.SmoothFlightGain;
@@ -1015,36 +1032,6 @@ public static class SmoothThrustPatch
         catch
         {
             return 1f;
-        }
-    }
-
-    // Release a dampener reference velocity THIS plugin commanded, ownership-scoped: only
-    // when the thrust component still holds exactly the value we last wrote (never stomp a
-    // foreign vref, e.g. a character-riding dampening reference). Used when collision
-    // avoidance takes over so vanilla CA actuation (hard brake + redirect via
-    // AutoPilotControlThrust, dampener lateral-only) is not fought by a stale damper
-    // reference. Unlike ReleaseStaleDriveVref there is no age guard: the value match is
-    // the ownership proof, and the vref must go the moment CA takes the path.
-    private static void ReleaseVrefForCaHandoff(MyAutopilotComponent instance)
-    {
-        try
-        {
-            if (!s_drives.TryGetValue(instance, out DriveState drive))
-                return;
-            MyEntityThrustComponent thrust = instance.ThrustComp;
-            if (thrust == null)
-                return;
-            Vector3 current = thrust.AutoPilotDampeningReferenceVelocity;
-            Vector3D currentD = new Vector3D(current.X, current.Y, current.Z);
-            if ((currentD - drive.Vref).LengthSquared() < 1.0E-04)
-            {
-                thrust.AutoPilotDampeningReferenceVelocity = Vector3.Zero;
-                s_drives.Remove(instance);
-            }
-        }
-        catch
-        {
-            // Never let cleanup throw into the autopilot tick.
         }
     }
 
