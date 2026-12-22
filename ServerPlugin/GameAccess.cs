@@ -334,29 +334,38 @@ internal static class GameAccess
         return value is Vector3D v ? v : Vector3D.Zero;
     }
 
-    private static MemberInfo s_gravityWorldMember;
-    private static bool s_gravityWorldTried;
-
-    // World up (normalized anti-gravity) from the autopilot's cached planet coordination
-    // info — used by the terrain lookahead when its demand wins the climb channel and the
-    // vanilla min-height band is not active (its m_minHeightClimbUp is only populated while
-    // the band engages). Called only on engagement ticks, and the GravityWorld member is
-    // resolved once (no per-call key concat/lock like ResolveMember).
-    // PlanetCoordInformation.GravityWorld is normalized gravity (unit vector, points down);
-    // it defaults to Down when no planet is cached, but callers gate on planet height data
-    // anyway, so a stray Up in deep space never produces a climb.
+    // World up (normalized anti-natural-gravity) at the autopilot's position — used by
+    // the terrain lookahead (climb channel + dive protection), the watchdog's impulse
+    // fallback and DockingAssist's ground-pop/yaw-gate axes. Queries
+    // MyGravityProviderSystem.CalculateNaturalGravityInPoint (static, reflection-free,
+    // thread-safe): natural gravity at a point, Zero outside natural gravity wells — so
+    // deep space, planetless worlds and artificial-gravity-only stations all report Zero
+    // and every caller's LengthSquared() > 0.5 gate stands down.
+    // The previous implementation read PlanetCoordInformation.GravityWorld — a struct
+    // field on the autopilot (boxed, never null) that defaults to Down when no planet is
+    // cached, so off-planet it yielded a fake +Y "up" and defeated the planetless-world
+    // guards (Gemini audit 2026-12-22). The lazy MemberInfo cache it needed is gone with
+    // it (its unsynchronized writes raced across parallel UpdateThrust workers — same
+    // audit).
     public static Vector3D GetGravityUp(object component)
     {
-        object info = CurrentInfo?.GetValue(component);
-        if (info == null)
-            return Vector3D.Zero;
-        if (!s_gravityWorldTried)
+        try
         {
-            s_gravityWorldMember = ResolveMember(info.GetType(), "GravityWorld");
-            s_gravityWorldTried = true;
+            MyTerminalBlock block = GetBlockRef(component);
+            Vector3D pos = block?.PositionComp != null
+                ? block.PositionComp.GetPosition()
+                : component is Sandbox.Game.EntityComponents.MyAutopilotComponent ap
+                    ? ap.ReferencePosition
+                    : Vector3D.Zero;
+            Vector3 natGrav = MyGravityProviderSystem.CalculateNaturalGravityInPoint(pos);
+            if (natGrav.LengthSquared() <= 1.0E-04f)
+                return Vector3D.Zero;
+            return -Vector3D.Normalize(new Vector3D(natGrav.X, natGrav.Y, natGrav.Z));
         }
-        Vector3D gravity = ToVector3D(SafeGetValue(s_gravityWorldMember, info));
-        return gravity.LengthSquared() > 0.5 ? -gravity : Vector3D.Zero;
+        catch
+        {
+            return Vector3D.Zero;
+        }
     }
 
     // Local gravity vector (m/s^2) from the grid physics — Gravity is a public member on
