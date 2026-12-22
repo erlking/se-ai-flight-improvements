@@ -192,15 +192,33 @@ public static class LoopStallWatchdog
                 return;
             }
 
-            var waypoints = instance.Waypoints;
-            bool waypointsLoaded = waypoints != null && waypoints.Count > 0;
-            if (waypointsLoaded && state.MissionSeenMs == 0)
-                state.MissionSeenMs = NowMs();
-
             MyTerminalBlock block = GameAccess.GetBlockRef(instance);
             MyCubeGrid grid = block?.CubeGrid;
             if (grid == null)
                 return;
+
+            // Never touch combat drones, active AI behaviours or WorkArea tasks (Gemini
+            // audit 2026-12-22): a grid doing any of those is not a stranded loop,
+            // whatever its recorder history. CombatStateActive is the same flag the
+            // smooth-flight combat gate uses.
+            if (instance.AutomaticBehaviour != null
+                || instance.CurrentFlightMode == Sandbox.ModAPI.Ingame.FlightMode.WorkArea
+                || grid.GridSystems?.AiBlockSystem?.CombatStateActive == true)
+            {
+                state.StallSinceMs = 0;
+                state.FarStallSinceMs = 0;
+                ResetConvWindow(state);
+                return;
+            }
+
+            var waypoints = instance.Waypoints;
+            bool waypointsLoaded = waypoints != null && waypoints.Count > 0;
+            // Session-history arming requires a RECORDER path (Gemini audit 2026-12-22,
+            // Viktor's "limit it to grids it saw flying a recorder path this session"):
+            // a grid that only ever flew a basic-mission/GPS route never earned a
+            // recorder replay.
+            if (waypointsLoaded && instance.WaypointsFromPathRecorder && state.MissionSeenMs == 0)
+                state.MissionSeenMs = NowMs();
 
             // Mated = docked = healthy loop state (or a deliberate park: both are fine).
             foreach (MySlimBlock slim in grid.CubeBlocks)
@@ -577,16 +595,14 @@ public static class LoopStallWatchdog
     }
 
     // Autopilot-enabled gate (review 2026-12-21, hub PR #262): MyAutopilotComponent
-    // exposes the AP on/off state as a public Sync<bool> field; an unreadable value
-    // counts as disabled - the watchdog never acts on a grid it cannot verify.
+    // exposes the AP on/off state as a public Sync<bool> field with an implicit bool
+    // conversion; an unreadable value (null field, unexpected state) counts as
+    // disabled - the watchdog never acts on a grid it cannot verify.
     private static bool IsAutopilotEnabled(MyAutopilotComponent instance)
     {
         try
         {
-            object sync = instance.AutoPilotEnabled;
-            if (sync == null)
-                return false;
-            return GameAccess.GetSyncValue(sync) is bool enabled && enabled;
+            return (bool)instance.AutoPilotEnabled;
         }
         catch
         {
