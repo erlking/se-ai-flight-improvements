@@ -256,7 +256,9 @@ public static class LoopStallWatchdog
             // branch's idle window matures - and while the AP is still healthy enough for a
             // task-level remedy to work. Does not return: the far branch may act later; the
             // per-grid cooldowns stop double-firing.
-            if (convCandidate && farFromConnectors && instance.CurrentWaypoint != null)
+            // The convergence guard is a recovery path too: never resurrect a grid
+            // that has not flown a recorder path during this plugin session.
+            if (state.MissionSeenMs != 0 && convCandidate && farFromConnectors && instance.CurrentWaypoint != null)
                 ConvergenceGuard(instance, config, grid, state, nowMs, spd);
             else
                 ResetConvWindow(state);
@@ -443,7 +445,9 @@ public static class LoopStallWatchdog
         // and 'M2-Barrage', no recorders but one basic-mission block each - got their basic
         // tasks enabled after a restart and started flying foreign missions; the old
         // code silently no-oped on them because it required a landing recorder).
-        if (!HasPathRecorder(grid))
+        // Keep the session-history gate in the recovery method as well as at the
+        // convergence call site. A recorder block alone does not make a grid a loop drone.
+        if (state.MissionSeenMs == 0 || !HasPathRecorder(grid))
             return;
 
         // Per-grid dedupe (see GridKicks): another autopilot component on this grid may have

@@ -979,7 +979,11 @@ public static class SmoothThrustPatch
                 double sinHalf = Math.Sin(theta * 0.5);
                 if (sinHalf > 1.0E-3)
                     vCorner = (decel * config.SmoothFlightBasicTurnTimeBudgetS) / (2.0 * sinHalf);
-                vCorner = Math.Clamp(vCorner, config.SmoothFlightBasicMiddleMinPassMps, config.SmoothFlightBasicMiddleMaxPassMps);
+                // Quasar and hand-edited configs can set the two bounds independently.
+                // Normalize them so min > max cannot throw and disable smoothing.
+                double minPass = Math.Min(config.SmoothFlightBasicMiddleMinPassMps, config.SmoothFlightBasicMiddleMaxPassMps);
+                double maxPass = Math.Max(config.SmoothFlightBasicMiddleMinPassMps, config.SmoothFlightBasicMiddleMaxPassMps);
+                vCorner = Math.Clamp(vCorner, minPass, maxPass);
             }
 
             if (k == wpIdx && isStart)
