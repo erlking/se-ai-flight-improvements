@@ -98,10 +98,11 @@ public class Plugin : IPlugin, ICommonPlugin
         try
         {
             // Undo this plugin's Harmony patches so a reload/unload leaves no dangling
-            // prefixes on game methods. UnpatchAll is per-Harmony-instance: under the
-            // unique id "AiFlightImprovements" it removes only this plugin's patches and
-            // never other plugins'. Guarded because Dispose may run during teardown.
-            m_harmony?.UnpatchAll();
+            // prefixes on game methods. The id argument is required (review 2026-12-21,
+            // hub PR #262): UnpatchAll() with a null harmonyID matches EVERY owner in
+            // Harmony 2.x and would unpatch all plugins on the server, not only this
+            // one's. Guarded because Dispose may run during teardown.
+            m_harmony?.UnpatchAll(m_harmony.Id);
             m_harmony = null;
         }
         catch (Exception ex)
