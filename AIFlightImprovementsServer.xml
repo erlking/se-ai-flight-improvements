@@ -34,4 +34,9 @@ All features are configurable (hot-reload) and scope-limited to recorder-driven,
         <Directory>Shared</Directory>
     </SourceDirectories>
 
+    <!-- The project targets net10.0 only (Math.Clamp, ReferenceEqualityComparer): without
+         this tag MagnetarLegacy (.NET Framework 4.8) servers are offered the plugin and its
+         compile fails there (review 2026-12-21, hub PR #262). -->
+    <Runtimes>CoreCLR</Runtimes>
+
 </PluginData>
