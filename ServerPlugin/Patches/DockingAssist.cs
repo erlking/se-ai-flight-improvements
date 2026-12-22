@@ -1309,8 +1309,20 @@ internal static class DockingAssist
 
         try
         {
-            scripted.Connect();
-            Log.Info(null, "DockingAssist: fired Connect (conn<->target {0:F2} m).", connDist);
+            // Main-thread dispatch (review 2026-12-21, hub PR #262): UpdateThrust runs on
+            // the parallel autopilot worker thread, and MyShipConnector.Connect -> Weld
+            // removes the constraint, links the grids and calls NotifyBlockAdded on both
+            // grids - vanilla ships the equivalent waypoint effects to the main thread via
+            // MySandboxGame.Invoke for exactly this reason. Queue the weld there; the
+            // ConnectRetryMs gate above still bounds how often a Connect can be queued.
+            GameAccess.InvokeOnMainThread(
+                () =>
+                {
+                    try { scripted.Connect(); }
+                    catch (Exception ex) { Log.Error(ex, "DockingAssist: Connect failed"); }
+                },
+                "DockingAssist.Connect");
+            Log.Info(null, "DockingAssist: queued Connect on the main thread (conn<->target {0:F2} m).", connDist);
         }
         catch (Exception ex)
         {
