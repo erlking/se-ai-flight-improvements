@@ -99,16 +99,37 @@ public static class SmoothThrustPatch
         Log.Info("SmoothThrust: smoothing skipped this tick ({0})", reason);
     }
 
-    // Combat-AI detection (review 2026-12-21, hub PR #262): MyAiBlockSystem tracks the
-    // grid's AI blocks and flags the combat state; the offensive/defensive combat
-    // components set it (SetCombatState) while they drive the autopilot. Null-safe:
-    // no grid, no grid systems or no AI block system -> not combat.
+    // Combat-AI detection (review 2026-12-21, hub PR #262; refined 2026-12-22).
+    // Yield SmoothFlight only when the grid's combat AI is genuinely taking the
+    // autopilot over, distinguished by block role:
+    //  - OFFENSIVE combat block + AI Behavior ON: it exists to seek and engage, so it
+    //    owns the autopilot as soon as it is activated -> skip immediately.
+    //  - DEFENSIVE combat block + AI Behavior ON: cargo drones keep one for flee /
+    //    request-assistance, so it must coexist with mission flight and take over only
+    //    when it actually locks a target or evades. That is exactly what
+    //    MyAiBlockSystem.CombatStateActive tracks - the combat components call
+    //    SetCombatState(true) on target lock / flee waypoints (SearchEnemyComponent
+    //    .OnTargetChanged, GenerateNextFleeAwayWaypoints) and SetCombatState(false)
+    //    once the enemy is gone -> skip only while that latch is set.
+    // A combat block that is merely powered with AI Behavior OFF is never the active
+    // component (GetActiveAiComponent(Combat) returns null), so it no longer suppresses
+    // smoothing on its own. Null-safe: no grid / grid systems / AI block system -> false.
     private static bool IsGridCombatActive(MyAutopilotComponent instance)
     {
         try
         {
             MyCubeGrid grid = GameAccess.GetBlockRef(instance)?.CubeGrid;
-            return grid?.GridSystems?.AiBlockSystem?.CombatStateActive == true;
+            var aiBlockSystem = grid?.GridSystems?.AiBlockSystem;
+            if (aiBlockSystem == null)
+                return false;
+            // Only an activated (AI Behavior ON) Combat component can drive; null when no
+            // combat block is activated. Cast to the concrete component to reach .Entity.
+            var combat = aiBlockSystem.GetActiveAiComponent(VRage.Game.ModAPI.MyAiBlockType.Combat) as MyAiBlockComponent;
+            if (combat?.Entity == null)
+                return false;
+            if (combat.Entity is IMyOffensiveCombatBlock)
+                return true;   // offensive + AI Behavior ON -> owns the autopilot
+            return aiBlockSystem.CombatStateActive;   // defensive -> only while locking/fleeing
         }
         catch
         {
@@ -205,13 +226,14 @@ public static class SmoothThrustPatch
             ReleaseStaleDriveVref(__instance);
             return true;
         }
-        // Combat gate, part 2 (review 2026-12-21, hub PR #262): AutomaticBehaviour is
-        // hard-coded null on AI flight blocks (MyFlightMovementBlock, DS 1.211.19), so
-        // AI combat drones slipped through - Offensive Hit-and-Run / Circle-Orbit fly
-        // FlightMode.OneWay with no custom movement function and their thrust goes
-        // through this controller. The game's own combat flag on the grid's AI block
-        // system (MyAiBlockSystem.CombatStateActive, set by the combat components via
-        // SetCombatState while they drive the autopilot) catches them.
+        // Combat gate, part 2 (review 2026-12-21, hub PR #262; refined 2026-12-22):
+        // AutomaticBehaviour is hard-coded null on AI flight blocks (MyFlightMovementBlock,
+        // DS 1.211.19), so AI combat drones slipped through - Offensive Hit-and-Run /
+        // Circle-Orbit fly FlightMode.OneWay with no custom movement function and their
+        // thrust goes through this controller. IsGridCombatActive catches them: an
+        // offensive combat block with AI Behavior ON, or a defensive one while it is
+        // actually locking/fleeing (MyAiBlockSystem.CombatStateActive). A defensive block
+        // merely powered with AI Behavior OFF (cargo-drone flee/assist) no longer skips.
         if (IsGridCombatActive(__instance))
         {
             LogSkip(__instance, "combat AI task active");
