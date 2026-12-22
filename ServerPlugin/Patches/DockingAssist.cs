@@ -196,6 +196,12 @@ internal static class DockingAssist
         // not run from the UpdateThrust prefix: parallel UpdateAutopilot reads the same
         // component on worker threads and an NRE there killed the server (14:56:02).
         public bool BlockYieldQueued;
+        // EnsurePlaybackStopped re-check queue state (Gemini audit 2026-12-22): the
+        // handoff contract's re-stop is main-thread dispatched like the initial stop,
+        // with a queue flag + 500 ms throttle so a re-triggered playback cannot spam
+        // the main-thread queue from the 10 Hz tick.
+        public bool EnsureStopQueued;
+        public long LastEnsureStopMs;
         // 1 Hz drive-trace stamp (terminal law was a telemetry blind spot while driving:
         // the short-range dbg lines never fired at standoff, so the 08:33 stall window
         // recorded nothing but the stall detector's own lines).
@@ -386,6 +392,7 @@ internal static class DockingAssist
                 state.BestYawAngle = 99.0;
                 state.LastYawImproveMs = NowMs();
                 state.MisalignedEngage = false;
+                state.LastEnsureStopMs = 0;
                 // Yield the AI flight block for the terminal window: the block flies through
                 // this same block-owned AP component's damper channel, so while the assist
                 // drives, two writers alternate on one vref = zero net motion = the stall
@@ -499,7 +506,13 @@ internal static class DockingAssist
                             Release(state, instance, false);
                             return false;
                         }
-                        instance.LookAtPosition = (intended ?? aimTarget).PositionComp.WorldMatrixRef.Translation;
+                        // Aim the nose at the TARGET-side connector (Gemini audit
+                        // 2026-12-22): `intended` is the drone's OWN connector (resolved
+                        // from its recorded Lock action - it is what `connector` keys
+                        // off), so the old `(intended ?? aimTarget)` always aimed at a
+                        // point on our own hull instead of the mate. aimTarget is
+                        // non-null inside this block.
+                        instance.LookAtPosition = aimTarget.PositionComp.WorldMatrixRef.Translation;
                     }
                 }
             }
@@ -600,18 +613,43 @@ internal static class DockingAssist
         // Handoff contract: playback must stay stopped while the assist owns the
         // terminal; a re-triggered playback puts a second vref writer on the channel
         // (frozen gap + thrust chatter, observed 17:22-17:24). Stop it again, say so.
-        if (state.RecorderStopped != null)
+        // Main-thread dispatched + throttled (Gemini audit 2026-12-22): DriveTerminal
+        // runs on the parallel autopilot worker thread, and EnsurePlaybackStopped
+        // mutates m_isPlaying on the recorder component - the same class of
+        // worker-thread mutation the initial stop already dispatches (the 14:56:02
+        // NRE precedent). The queue flag keeps at most one stop pending; the 500 ms
+        // throttle bounds re-queues while the anomaly persists.
+        long ensureNowMs = NowMs();
+        if (state.RecorderStopped != null
+            && !state.EnsureStopQueued
+            && ensureNowMs - state.LastEnsureStopMs >= 500)
         {
             MyTerminalBlock lockBlock = GameAccess.GetBlockRef(instance);
             MyCubeGrid lockGrid = lockBlock?.CubeGrid;
-            if (lockGrid != null && GameAccess.EnsurePlaybackStopped(lockGrid, state.RecorderStopped, out string lockNote))
+            if (lockGrid != null)
             {
-                long ln = NowMs();
-                if (ln - m_lastLockLogMs > 5000)
+                string stoppedRec = state.RecorderStopped;
+                state.EnsureStopQueued = true;
+                state.LastEnsureStopMs = ensureNowMs;
+                GameAccess.InvokeOnMainThread(() =>
                 {
-                    m_lastLockLogMs = ln;
-                    Log.Info(null, "DockingAssist: playback re-triggered during the handoff - stopped again (" + lockNote + ").");
-                }
+                    try
+                    {
+                        if (state.EngagedWaypoint != null
+                            && state.RecorderStopped == stoppedRec
+                            && GameAccess.EnsurePlaybackStopped(lockGrid, stoppedRec, out string lockNote))
+                        {
+                            long ln = NowMs();
+                            if (ln - m_lastLockLogMs > 5000)
+                            {
+                                m_lastLockLogMs = ln;
+                                Log.Info(null, "DockingAssist: playback re-triggered during the handoff - stopped again (" + lockNote + ").");
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { state.EnsureStopQueued = false; }
+                }, "AiFlightImprovements.DA.EnsurePlaybackStopped");
             }
         }
 
@@ -1059,6 +1097,8 @@ internal static class DockingAssist
         state.Pick = null;
         state.Intended = null;
         state.TakeoverLogged = false;
+        state.EnsureStopQueued = false;
+        state.LastEnsureStopMs = 0;
         if (state.RecorderStopped != null)
         {
             MyCubeGrid grid = GameAccess.GetBlockRef(instance)?.CubeGrid;
@@ -1318,8 +1358,17 @@ internal static class DockingAssist
             GameAccess.InvokeOnMainThread(
                 () =>
                 {
-                    try { scripted.Connect(); }
+#pragma warning disable CS0618
+                    try
+                    {
+                        // Lifetime guard (Gemini audit 2026-12-22): the connector may
+                        // have closed, been marked for close, or been welded by SE's
+                        // detection-range auto-dock between queueing and execution.
+                        if (!connector.Closed && !connector.MarkedForClose && !scripted.IsConnected)
+                            scripted.Connect();
+                    }
                     catch (Exception ex) { Log.Error(ex, "DockingAssist: Connect failed"); }
+#pragma warning restore CS0618
                 },
                 "DockingAssist.Connect");
             Log.Info(null, "DockingAssist: queued Connect on the main thread (conn<->target {0:F2} m).", connDist);
