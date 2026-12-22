@@ -38,7 +38,7 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [BoolOption("Master switch: when false, all plugin behavior is disabled.")]
     public bool Enabled { get; set => SetField(ref field, value); } = true;
 
-    [BoolOption("Smooth flight: replaces bang-bang thrust with proportional control. Inactive when collision avoidance modified the path, the drone is a combat AI drone, or in WorkArea mode. Precision (docking) mode is smoothed too by default (SF-PRE); turn SmoothFlightBypassInDockingMode on to run PRE legs vanilla + DockingAssist instead.")]
+    [BoolOption("Smooth flight: replaces bang-bang thrust with proportional control. Inactive for combat AI drones, custom movement functions, or WorkArea mode. Precision (docking) mode is smoothed too by default (SF-PRE); turn SmoothFlightBypassInDockingMode on to run PRE legs vanilla + DockingAssist instead.")]
     public bool SmoothFlight { get; set => SetField(ref field, value); } = true;
 
     [BoolOption("Bypass smooth flight while precision (docking/PRE) mode is on. Traversal legs (PRE off) keep proportional control - where it shines at speed. Default OFF: PRE legs are smoothed too (SF-PRE), validated 2026-12-20 with 21 consecutive clean dockings + ~35-43% faster cycle, with DockingAssist owning the terminal connector approach. Turn ON to run PRE legs vanilla bang-bang + DockingAssist + guards (the conservative stack) instead. The plugin's dampener reference is released on the PRE-on edge so vanilla never fights a stale vref.")]
@@ -59,7 +59,7 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [BoolOption("Restrict smooth flight to player-owned grids. ON: a grid is only smoothed when at least one of its owners resolves to a known human player, so NPC / mod / faction ships keep vanilla flight. OFF (default): any safe autopilot grid is smoothed (historical behavior).")]
     public bool SmoothFlightPlayerOnly { get; set => SetField(ref field, value); } = false;
 
-    [BoolOption("Proactive terrain lookahead: sample the planet height along the flight line and add a proportional climb when terrain rises into it (obstruction semantics — designed descents and low waypoints are not fought). The vanilla min-height alignment only reacts within ~max(15 m, 0.3 x MinHeightAboveTerrain) AGL — under a second of warning at cruise speed. Transit legs only: skipped on the final waypoint (DockingAssist owns the terminal approach) and while collision avoidance has the path.")]
+    [BoolOption("Proactive terrain lookahead: sample the planet height along the flight line and add a proportional climb when terrain rises into it (obstruction semantics — designed descents and low waypoints are not fought). The vanilla min-height alignment only reacts within ~max(15 m, 0.3 x MinHeightAboveTerrain) AGL — under a second of warning at cruise speed. Transit legs only: skipped on the final waypoint (DockingAssist owns the terminal approach) and outside natural gravity wells.")]
     public bool SmoothFlightTerrainLookahead { get; set => SetField(ref field, value); } = true;
 
     // Operator decision 2026-12-20: default 8 -> 15. The extended mountain route flown at
@@ -86,7 +86,7 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [BoolOption("Recorded-orientation tracking (PRE on): on recorder paths with PRE/docking mode on, keep the nose along the current waypoint's recorded forward via the LookAtPosition hook - defeats vanilla's waypoint-radius attitude freeze, which otherwise sticks the entry pose through the whole dense recorder phase. OFF (default): vanilla free attitude. Turn ON only with a COHERENT recording: contradictory per-waypoint attitudes make the gyro chase flipping targets at creep speed and grind the hull (observed 2026-12-18: rec bounced 142->8->59->70 deg in 9 s, ship ended up on the ground). Re-record the landing path nose-at-connector first.")]
     public bool RecorderOrientationTracking { get; set => SetField(ref field, value); } = false;
 
-    [BoolOption("Loop stall watchdog: when a grid that flew a recorder path this session (autopilot still enabled) sits unmated, idle and far from every connector with no path loaded (a stranded loop), replay its landing recorder or enable its AI Basic mission so an unattended loop recovers. Never touches grids that never flew this session, parked-from-spawn grids or combat drones. Default OFF.")]
+    [BoolOption("Loop stall watchdog: when a grid that flew a recorder path this session (autopilot still enabled) sits unmated and idle far from every connector (a stranded loop), replay its landing recorder or enable its AI Basic mission so an unattended loop recovers. Never touches grids that never flew a recorder path this session, combat drones or WorkArea tasks. Default OFF.")]
     public bool LoopStallWatchdog { get; set => SetField(ref field, value); } = false;
 
     [DoubleOption(30.0, 600.0, "How long (seconds) the stranded condition must persist before the watchdog replays the landing recorder.")]
@@ -146,6 +146,7 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     private IPluginLogger m_log;
     private string m_path;
     private Timer m_saveTimer;
+    private bool m_saveTimerDisposed;
     private DateTime m_lastWriteUtc;
     private bool m_hasFile;
 
@@ -207,6 +208,8 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
 
     private void SaveLater()
     {
+        if (m_saveTimerDisposed)
+            return;
         try
         {
             if (m_saveTimer == null)
@@ -230,6 +233,23 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
         catch (Exception ex)
         {
             m_log?.Error(ex, "Config save failed.");
+        }
+    }
+
+    // Stops the debounced save timer for good (called by Plugin.Dispose so an
+    // unloaded/reloaded plugin never fires a stray config write or stays rooted by
+    // the timer callback - Gemini audit 2026-12-22).
+    public void DisposeSaveTimer()
+    {
+        m_saveTimerDisposed = true;
+        try
+        {
+            m_saveTimer?.Dispose();
+            m_saveTimer = null;
+        }
+        catch
+        {
+            // Teardown must never throw.
         }
     }
 

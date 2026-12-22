@@ -80,9 +80,10 @@ public class Plugin : IPlugin, ICommonPlugin
             }
 
             Log.Info(
-                "Features: Enabled={0}, SmoothFlight={1}, StallGuard={2}, StallGuardPlayActionsOnVanillaSkip={3}, DockingAssist={4}, FreezeGuard={5}",
+                "Features: Enabled={0}, SmoothFlight={1}, StallGuard={2}, StallGuardPlayActionsOnVanillaSkip={3}, DockingAssist={4}, FreezeGuard={5}, LoopStallWatchdog={6}, RecorderOrientationTracking={7}",
                 config.Enabled, config.SmoothFlight, config.StallGuard,
-                config.StallGuardPlayActionsOnVanillaSkip, config.DockingAssist, config.FreezeGuard
+                config.StallGuardPlayActionsOnVanillaSkip, config.DockingAssist, config.FreezeGuard,
+                config.LoopStallWatchdog, config.RecorderOrientationTracking
             );
             Log.Debug("Successfully loaded");
         }
@@ -104,6 +105,9 @@ public class Plugin : IPlugin, ICommonPlugin
             // one's. Guarded because Dispose may run during teardown.
             m_harmony?.UnpatchAll(m_harmony.Id);
             m_harmony = null;
+            // Stop the config save timer so an unloaded plugin never fires a stray
+            // config write (Gemini audit 2026-12-22).
+            config?.DisposeSaveTimer();
         }
         catch (Exception ex)
         {
