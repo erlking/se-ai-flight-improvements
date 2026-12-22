@@ -38,7 +38,7 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [BoolOption("Master switch: when false, all plugin behavior is disabled.")]
     public bool Enabled { get; set => SetField(ref field, value); } = true;
 
-    [BoolOption("Smooth flight: replaces bang-bang thrust with proportional control. Inactive for combat AI drones, custom movement functions, or WorkArea mode. Precision (docking) mode is smoothed too by default (SF-PRE); turn SmoothFlightBypassInDockingMode on to run PRE legs vanilla + DockingAssist instead.")]
+    [BoolOption("Smooth flight: replaces bang-bang thrust with proportional control. Yields to offensive combat AI (AI Behavior ON), and to a defensive block only while it is locking/fleeing - a defensive block with no target, or AI Behavior OFF, does not disable smoothing. Also inactive for custom movement functions or WorkArea mode. Precision (docking) mode is smoothed too by default (SF-PRE); turn SmoothFlightBypassInDockingMode on to run PRE legs vanilla + DockingAssist instead.")]
     public bool SmoothFlight { get; set => SetField(ref field, value); } = true;
 
     [BoolOption("Bypass smooth flight while precision (docking/PRE) mode is on. Traversal legs (PRE off) keep proportional control - where it shines at speed. Default OFF: PRE legs are smoothed too (SF-PRE), validated 2026-12-20 with 21 consecutive clean dockings + ~35-43% faster cycle, with DockingAssist owning the terminal connector approach. Turn ON to run PRE legs vanilla bang-bang + DockingAssist + guards (the conservative stack) instead. The plugin's dampener reference is released on the PRE-on edge so vanilla never fights a stale vref.")]

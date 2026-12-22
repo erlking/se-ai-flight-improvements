@@ -20,14 +20,14 @@
     <!-- Optional plugin description. If omitted, this will be the same as the Tooltip. 1000 characters max. -->
     <Description>Server-side Harmony patches for the Space Engineers autopilot:
 
-- SmoothFlight: proportional velocity control replaces the vanilla bang-bang thrust (no accelerate/decelerate oscillation at the speed limit); PRE/docking mode is smoothed too. Skipped while a combat AI task is active.
+- SmoothFlight: proportional velocity control replaces the vanilla bang-bang thrust (no accelerate/decelerate oscillation at the speed limit); PRE/docking mode is smoothed too, and AI Basic waypoints are flown through at a turn-limited speed with a smooth stop at the end. Yields to offensive combat AI (AI Behavior ON) and to a defensive block only while it locks/flees - a defensive block with no target does not disable it.
 - DockingAssist: autonomously closes on the target connector, aligns, and fires Connect/weld so drones dock reliably instead of stalling or grinding the hull.
 - StallGuard: force-advances recorder waypoints (playing their connector Lock action) when a drone stalls nearby instead of hovering.
 - StuckSkipAction: restores waypoint actions vanilla stuck-detection skips silently.
 - FreezeGuard: clears stale delayed actions that can freeze the autopilot.
 - LoopStallWatchdog (default OFF): if a grid that flew a recorder path this session strands unmated/idle away from every connector, replays the landing recorder or enables the AI Basic mission.
 
-All features are configurable (hot-reload); non-combat flight only.</Description>
+All features are configurable (hot-reload). SmoothFlight defers to combat AI when it is actively engaging (offensive blocks with AI Behavior ON, or a defensive block while locking/fleeing).</Description>
 
     <!-- Only source code in the Directory entries listed in SourceDirectories is compiled. -->
     <SourceDirectories>
