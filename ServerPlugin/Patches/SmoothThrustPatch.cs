@@ -133,7 +133,12 @@ public static class SmoothThrustPatch
         }
         catch
         {
-            return false;
+            // Fail CLOSED: if the combat state cannot be read, stand smoothing down
+            // rather than risk flying through a combat AI we could not verify
+            // (respect-combat-AI guideline, hub PR #262). Smoothing resumes on the
+            // next tick once the read succeeds, so a transient read error costs at
+            // most one vanilla tick instead of overriding combat AI.
+            return true;
         }
     }
 
