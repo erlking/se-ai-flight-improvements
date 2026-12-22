@@ -396,7 +396,7 @@ public static class SmoothThrustPatch
                         // lower bound from downstream stoppability). The curve targets vPass
                         // at the point instead of 0 - no stop margin, no creep floor.
                         double vPass = ComputeBasicPassSpeed(
-                            waypoints, wpIdx, block.PositionComp.GetPosition(), decel, isStartWp);
+                            waypoints, wpIdx, block.PositionComp.GetPosition(), decel, isStartWp, config);
                         desiredSpeed = Math.Min(maxSpeed, Math.Sqrt(vPass * vPass + 2.0 * decel * dist));
 
                         // Cross-track guard: if the lateral drift is too large to cancel
@@ -410,22 +410,29 @@ public static class SmoothThrustPatch
                             if (vLat > 0.75)
                             {
                                 double latBrakeCap = (dist * decel) / (1.5 * vLat);
-                                desiredSpeed = Math.Min(desiredSpeed, Math.Max(BasicMiddleMinPassMps, latBrakeCap));
+                                desiredSpeed = Math.Min(desiredSpeed, Math.Max(config.SmoothFlightBasicMiddleMinPassMps, latBrakeCap));
                             }
                         }
                     }
                     else
                     {
-                        // End waypoint: decelerate smoothly to BasicEndEntryMps at the point
-                        // (no 0-at-6m, no 1 m/s chatter). Vanilla triggers the final wp on
-                        // reach, so a smooth low-speed arrival flows into the landing
-                        // recorder / DockingAssist handoff. The far-range cap stays as the
-                        // backstop against the historical hot arrivals (40-61 m/s ground
-                        // slams on the return leg).
-                        desiredSpeed = Math.Min(
-                            maxSpeed, Math.Sqrt(BasicEndEntryMps * BasicEndEntryMps + 2.0 * decel * dist));
+                        // End waypoint: decelerate to a stop - no coast-through, no 1 m/s
+                        // velocity-gated chatter. Brake to ~0 over (dist - stopMargin), then hold
+                        // a steady position-based creep (no velocity gate) inside the activation
+                        // band so the ship closes the last metres and vanilla's reach-trigger
+                        // fires at ~creep speed. DockingAssist takes over on dock legs (SmoothThrust
+                        // yields to it) and recorder paths use their own profile, so this branch is
+                        // the AI Basic transit end with no handoff. The far-range cap stays as the
+                        // backstop against the historical hot arrivals (40-61 m/s ground slams on
+                        // the return leg).
+                        double endMargin = Math.Max(0.5, config.SmoothFlightBasicEndStopMarginM);
+                        double endCreep = Math.Max(0.1, config.SmoothFlightBasicEndCreepMps);
+                        double vBrake = Math.Sqrt(2.0 * decel * Math.Max(0.0, dist - endMargin));
+                        desiredSpeed = Math.Min(maxSpeed, vBrake);
                         double endNearCap = dist < 60.0 ? 15.0 : (dist < 120.0 ? 25.0 : double.MaxValue);
                         desiredSpeed = Math.Min(desiredSpeed, endNearCap);
+                        if (dist <= endMargin + 4.0)
+                            desiredSpeed = Math.Min(maxSpeed, Math.Max(desiredSpeed, endCreep));
                     }
                 }
                 else
@@ -904,17 +911,11 @@ public static class SmoothThrustPatch
     private const double ClimbChannelMinSpeedMps = 5.0;
 
     // --- AI Basic (non-recorder) waypoint-traversal tunables ---
-    // Fly-through pass speeds for start/middle waypoints + a smooth final-waypoint arrival.
-    // These replace the recorder-style "brake to 0 at the 6 m stop margin + 1 m/s creep
-    // floor" on AI Basic paths, which made the drone crawl/chatter into every point.
-    // Conservative defaults - raise BasicMiddleMaxPassMps after live testing if clean
-    // passes are observed. The turn-angle limit + backward-pass stoppability + cross-track
-    // guard are the real anti-orbit safety; the max is just a ceiling.
-    private const double BasicMiddleMaxPassMps = 35.0;  // straight-through ceiling
-    private const double BasicMiddleMinPassMps = 6.0;   // hairpin / 180-deg floor
-    private const double BasicStartPassMps     = 10.0;  // controlled pass at the first wp
-    private const double BasicTurnTimeBudgetS  = 6.0;   // seconds to redirect the velocity vector
-    private const double BasicEndEntryMps      = 3.5;   // target speed at the final wp (no crawl)
+    // The pass-speed / stop tunables live in the plugin config (Shared/Config/PluginConfig.cs,
+    // SmoothFlightBasic* options) so they surface in the Quasar plugin-configuration UI and
+    // hot-reload without a restart. Defaults: middle ceiling 35 m/s, hairpin floor 6 m/s,
+    // start coast 10 m/s, turn budget 6 s, end stop margin 2 m, end creep 1 m/s. The turn-angle
+    // limit + backward-pass stoppability + cross-track guard are the real anti-orbit safety.
 
     // Turn-angle-limited pass speed for an AI Basic (non-recorder) start/middle waypoint.
     // A backward pass from the final waypoint (v=0) propagates the stoppability bound
@@ -925,7 +926,7 @@ public static class SmoothThrustPatch
     // RelatedCoordsOriginal is valid world coordinates (the terrain lookahead already reads
     // it). Returns 0.0 for the final waypoint (brake to stop) or a bad index.
     private static double ComputeBasicPassSpeed(
-        List<MyAutopilotWaypoint> waypoints, int wpIdx, Vector3D shipPos, double decel, bool isStart)
+        List<MyAutopilotWaypoint> waypoints, int wpIdx, Vector3D shipPos, double decel, bool isStart, IPluginConfig config)
     {
         int lastIdx = waypoints.Count - 1;
         if (wpIdx < 0 || wpIdx >= lastIdx)
@@ -943,19 +944,19 @@ public static class SmoothThrustPatch
             double inLen = inVec.Length();
             double outLen = outVec.Length();
 
-            double vCorner = BasicMiddleMaxPassMps;
+            double vCorner = config.SmoothFlightBasicMiddleMaxPassMps;
             if (inLen > 1.0 && outLen > 1.0)
             {
                 double cosTheta = Math.Clamp(Vector3D.Dot(inVec / inLen, outVec / outLen), -1.0, 1.0);
                 double theta = Math.Acos(cosTheta);
                 double sinHalf = Math.Sin(theta * 0.5);
                 if (sinHalf > 1.0E-3)
-                    vCorner = (decel * BasicTurnTimeBudgetS) / (2.0 * sinHalf);
-                vCorner = Math.Clamp(vCorner, BasicMiddleMinPassMps, BasicMiddleMaxPassMps);
+                    vCorner = (decel * config.SmoothFlightBasicTurnTimeBudgetS) / (2.0 * sinHalf);
+                vCorner = Math.Clamp(vCorner, config.SmoothFlightBasicMiddleMinPassMps, config.SmoothFlightBasicMiddleMaxPassMps);
             }
 
             if (k == wpIdx && isStart)
-                vCorner = Math.Min(vCorner, BasicStartPassMps);
+                vCorner = Math.Min(vCorner, config.SmoothFlightBasicStartPassMps);
 
             double vStopForNext = Math.Sqrt(vNext * vNext + 2.0 * decel * outLen);
             vNext = Math.Min(vCorner, vStopForNext);

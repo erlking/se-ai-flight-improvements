@@ -56,6 +56,24 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
     [DoubleOption(1.0, 100.0, "Cap on commanded acceleration (m/s^2).")]
     public double SmoothFlightMaxAccel { get; set => SetField(ref field, value); } = 12.0;
 
+    [DoubleOption(5.0, 60.0, "AI Basic: ceiling on a middle waypoint's fly-through pass speed (m/s). Middle waypoints are flown through at a turn-limited speed up to this cap instead of being stopped at.")]
+    public double SmoothFlightBasicMiddleMaxPassMps { get; set => SetField(ref field, value); } = 35.0;
+
+    [DoubleOption(1.0, 20.0, "AI Basic: floor on a tight-hairpin pass speed (m/s) when the backward stoppability pass would otherwise demand an unrealistically slow cornering speed.")]
+    public double SmoothFlightBasicMiddleMinPassMps { get; set => SetField(ref field, value); } = 6.0;
+
+    [DoubleOption(1.0, 30.0, "AI Basic: pass-speed cap (m/s) for the first (start) waypoint - a gentle coast through the start, not a hard stop.")]
+    public double SmoothFlightBasicStartPassMps { get; set => SetField(ref field, value); } = 10.0;
+
+    [DoubleOption(1.0, 20.0, "AI Basic: turn time budget (s) used to limit per-waypoint cornering speed on fly-through legs (lower = slower, safer corners).")]
+    public double SmoothFlightBasicTurnTimeBudgetS { get; set => SetField(ref field, value); } = 6.0;
+
+    [DoubleOption(0.5, 10.0, "AI Basic end waypoint: distance (m) short of the waypoint where deceleration reaches ~0 before the final creep closes the gap. Smaller = stops closer to the point.")]
+    public double SmoothFlightBasicEndStopMarginM { get; set => SetField(ref field, value); } = 2.0;
+
+    [DoubleOption(0.2, 5.0, "AI Basic end waypoint: steady creep speed (m/s) inside the stop margin that closes the last metres so vanilla's reach-trigger fires at ~this speed. Lower = closer to a full stop (no coast-through).")]
+    public double SmoothFlightBasicEndCreepMps { get; set => SetField(ref field, value); } = 1.0;
+
     [BoolOption("Restrict smooth flight to player-owned grids. ON: a grid is only smoothed when at least one of its owners resolves to a known human player, so NPC / mod / faction ships keep vanilla flight. OFF (default): any safe autopilot grid is smoothed (historical behavior).")]
     public bool SmoothFlightPlayerOnly { get; set => SetField(ref field, value); } = false;
 
@@ -285,6 +303,12 @@ public class PluginConfig : PluginSdk.Config.PluginConfig, IPluginConfig
         SmoothFlightBrakeDecel = other.SmoothFlightBrakeDecel;
         SmoothFlightApproachDecel = other.SmoothFlightApproachDecel;
         SmoothFlightMaxAccel = other.SmoothFlightMaxAccel;
+        SmoothFlightBasicMiddleMaxPassMps = other.SmoothFlightBasicMiddleMaxPassMps;
+        SmoothFlightBasicMiddleMinPassMps = other.SmoothFlightBasicMiddleMinPassMps;
+        SmoothFlightBasicStartPassMps = other.SmoothFlightBasicStartPassMps;
+        SmoothFlightBasicTurnTimeBudgetS = other.SmoothFlightBasicTurnTimeBudgetS;
+        SmoothFlightBasicEndStopMarginM = other.SmoothFlightBasicEndStopMarginM;
+        SmoothFlightBasicEndCreepMps = other.SmoothFlightBasicEndCreepMps;
         SmoothFlightPlayerOnly = other.SmoothFlightPlayerOnly;
         SmoothFlightTerrainLookahead = other.SmoothFlightTerrainLookahead;
         SmoothFlightTerrainLookaheadSec = other.SmoothFlightTerrainLookaheadSec;

@@ -30,6 +30,33 @@ public interface IPluginConfig : INotifyPropertyChanged
     // Cap on commanded acceleration (m/s^2).
     double SmoothFlightMaxAccel { get; set; }
 
+    // --- AI Basic (non-recorder) waypoint traversal ---
+    // Speed policy for plain AI Basic paths (WaypointsFromPathRecorder == false); recorder
+    // paths keep their own profile. Middle waypoints are flown through at a turn-limited
+    // pass speed, the start waypoint gets a gentle coast, and the end waypoint decelerates
+    // to a stop (no coast-through). All hot-reloadable.
+
+    // Ceiling on a middle waypoint's fly-through pass speed (m/s).
+    double SmoothFlightBasicMiddleMaxPassMps { get; set; }
+
+    // Floor on a tight-hairpin pass speed (m/s) when the backward stoppability pass would
+    // otherwise demand an unrealistically slow cornering speed.
+    double SmoothFlightBasicMiddleMinPassMps { get; set; }
+
+    // Pass-speed cap (m/s) for the first (start) waypoint - a gentle coast, not a hard stop.
+    double SmoothFlightBasicStartPassMps { get; set; }
+
+    // Turn time budget (s) used to limit per-waypoint cornering speed on fly-through legs.
+    double SmoothFlightBasicTurnTimeBudgetS { get; set; }
+
+    // End waypoint: distance (m) short of the waypoint where deceleration reaches ~0 before
+    // the final creep closes the gap.
+    double SmoothFlightBasicEndStopMarginM { get; set; }
+
+    // End waypoint: steady creep speed (m/s) inside the stop margin that closes the last
+    // metres so vanilla's reach-trigger fires at ~this speed (no velocity-gated chatter).
+    double SmoothFlightBasicEndCreepMps { get; set; }
+
     // Restrict smooth flight to player-owned grids. When true, a grid is only smoothed if at
     // least one of its owners resolves to a known human player, so NPC / mod / faction ships
     // (e.g. patrolling escorts) keep vanilla flight. When false (default), any safe autopilot
