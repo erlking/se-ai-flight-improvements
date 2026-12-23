@@ -212,12 +212,48 @@ internal static class DockingAssist
     private static readonly ConditionalWeakTable<MyAutopilotComponent, State> States =
         new ConditionalWeakTable<MyAutopilotComponent, State>();
 
+    // Another flight task must take priority over an existing docking takeover. The
+    // non-recorder check is limited to a loaded path: an empty path is the normal
+    // signature of this assist's own recorder handoff and must keep holding.
+    private static bool HasForeignTask(MyAutopilotComponent instance)
+    {
+        if (SmoothThrustPatch.IsGridCombatActive(instance)) return true;
+        if (instance.AutomaticBehaviour != null) return true;
+        if (instance.CurrentFlightMode == FlightMode.WorkArea) return true;
+        if (GameAccess.CustomMovementFunction.GetValue(instance) != null) return true;
+
+        var waypoints = instance.Waypoints;
+        return !instance.WaypointsFromPathRecorder && waypoints != null && waypoints.Count > 0;
+    }
+
+    private static bool ReleaseIfForeignTask(MyAutopilotComponent instance, State state)
+    {
+        if (state.EngagedWaypoint == null || !HasForeignTask(instance)) return false;
+        // The new task owns the autopilot; do not restart the old recorder over it.
+        Release(state, instance, false);
+        return true;
+    }
+
     // Returns true when docking took over (the caller must skip vanilla UpdateThrust).
     // Returns false to fall through to vanilla/smoothing.
     public static bool TryDock(MyAutopilotComponent instance, IPluginConfig config)
     {
         try
         {
+            // Combat AI must also prevent a new takeover, not only release an old one.
+            if (SmoothThrustPatch.IsGridCombatActive(instance))
+            {
+                if (States.TryGetValue(instance, out State combatState)
+                    && combatState.EngagedWaypoint != null)
+                    Release(combatState, instance, false);
+                return false;
+            }
+
+            // Other flight tasks take priority over an existing takeover.
+            if (States.TryGetValue(instance, out State foreignTaskState)
+                && ReleaseIfForeignTask(instance, foreignTaskState))
+                return false;
+
             // Mid-mate hold takes priority over every gate below: SE disables the AP the
             // moment the path ends, so the !AutoPilotEnabled gate would otherwise hide a
             // takeover that is still closing (and leave its vref behind). Evaluate the
@@ -393,43 +429,6 @@ internal static class DockingAssist
                 state.LastYawImproveMs = NowMs();
                 state.MisalignedEngage = false;
                 state.LastEnsureStopMs = 0;
-                // Yield the AI flight block for the terminal window: the block flies through
-                // this same block-owned AP component's damper channel, so while the assist
-                // drives, two writers alternate on one vref = zero net motion = the stall
-                // detector reads the standoff as hull contact (observed 14:28-14:43: vref
-                // 0.75 commanded, vel 0.00, stalls at 9-16 m, retry cycles forever).
-                // Deactivating the active Movement behavior stops the block's writes for the
-                // mate; Release re-arms it so the loop continues.
-                if (state.RecorderStopped == null && !state.BlockYieldQueued)
-                {
-                    state.BlockYieldQueued = true;
-                    MyCubeGrid yieldGrid = GameAccess.GetBlockRef(instance)?.CubeGrid;
-                    if (yieldGrid == null)
-                    {
-                        state.BlockYieldQueued = false;
-                    }
-                    else
-                    {
-                        // Stop the path source, not the flight behavior: with no waypoints
-                        // the block's behavior idles exactly like a post-mate block (the
-                        // normal state the game handles), so nothing in the parallel flight
-                        // stack gets torn down - deactivating the behavior mid-flight instead
-                        // spun the stack into a frozen world (15:06-15:08).
-                        GameAccess.InvokeOnMainThread(() =>
-                        {
-                            try
-                            {
-                                if (state.EngagedWaypoint != null &&
-                                    GameAccess.StopPathRecorderPlayback(yieldGrid, out string recName, out string note))
-                                {
-                                    state.RecorderStopped = recName;
-                                    Log.Info(null, "DockingAssist: stopped recorder playback for the terminal mate (" + note + ").");
-                                }
-                            }
-                            finally { state.BlockYieldQueued = false; }
-                        }, "AiFlightImprovements.DA.StopPlayback");
-                    }
-                }
                 // Attitude aim baseline: vanilla UpdateGyro early-returns (freezes the
                 // attitude) inside the current waypoint's radius, and the recorder only
                 // enforces recorded orientations at index > 0 - so whatever pose the ship
@@ -484,25 +483,25 @@ internal static class DockingAssist
                             // off - Connect fires every 1.5 s at 1.75-2.00 m but never locks
                             // (Other=null), the gap freezes, and the stall/backoff/ground-pop
                             // grind ran 2+ hours on a geometry that can never mate. Release
-                            // WITHOUT pressing in. Stop the playback via the main thread (the
-                            // prefix may run on a worker thread) and leave it stopped: the
-                            // drone hovers pathless and the near-strand watchdog replays a
-                            // fresh approach after its delay. Resuming playback here would
-                            // re-engage inside the trigger radius at tick rate - the
-                            // 15:19-15:26 ping-pong signature. The queued engage-stop above
-                            // no-ops once this takeover is released (it checks EngagedWaypoint).
-                            Log.Info(null, "DockingAssist: intended and target connector axes not opposed (dot {0:F2}) - misaligned arrival; releasing without pressing in, the near-strand watchdog will replay a fresh approach.", dot);
+                            // WITHOUT pressing in. When the watchdog is enabled, stop playback
+                            // on the main thread so it can replay a fresh approach. With the
+                            // watchdog off, leave the recorder running: releasing the assist
+                            // must hand control back to vanilla rather than strand a pathless drone.
+                            Log.Info(null, "DockingAssist: intended and target connector axes not opposed (dot {0:F2}) - misaligned arrival; releasing without pressing in.", dot);
                             MyCubeGrid misalignGrid = grid;
                             state.MisalignedReleaseUntilMs = NowMs() + 30000;
-                            GameAccess.InvokeOnMainThread(() =>
+                            if (config.LoopStallWatchdog)
                             {
-                                try
+                                GameAccess.InvokeOnMainThread(() =>
                                 {
-                                    if (GameAccess.StopPathRecorderPlayback(misalignGrid, out string stopName, out string stopNote))
-                                        Log.Info(null, "DockingAssist: stopped recorder playback '{0}' for the misaligned release ({1}); the watchdog replays a fresh approach.", stopName, stopNote);
-                                }
-                                catch { }
-                            }, "AiFlightImprovements.DA.MisalignedReleaseStop");
+                                    try
+                                    {
+                                        if (GameAccess.StopPathRecorderPlayback(misalignGrid, out string stopName, out string stopNote))
+                                            Log.Info(null, "DockingAssist: stopped recorder playback '{0}' for the misaligned release ({1}); the watchdog replays a fresh approach.", stopName, stopNote);
+                                    }
+                                    catch { }
+                                }, "AiFlightImprovements.DA.MisalignedReleaseStop");
+                            }
                             Release(state, instance, false);
                             return false;
                         }
@@ -521,6 +520,42 @@ internal static class DockingAssist
                         // guard are kept.
                         instance.LookAtPosition = (intended ?? aimTarget).PositionComp.WorldMatrixRef.Translation;
                     }
+                }
+            }
+
+            // Queue the terminal handoff only after the alignment check. In particular,
+            // a misaligned release with the watchdog off must leave recorder playback
+            // running so vanilla can continue the approach. Yield the AI flight block for
+            // the terminal window: the block flies through this same block-owned AP
+            // component's damper channel, so two writers would cancel on one vref.
+            if (state.RecorderStopped == null && !state.BlockYieldQueued)
+            {
+                state.BlockYieldQueued = true;
+                MyCubeGrid yieldGrid = GameAccess.GetBlockRef(instance)?.CubeGrid;
+                if (yieldGrid == null)
+                {
+                    state.BlockYieldQueued = false;
+                }
+                else
+                {
+                    // Stop the path source, not the flight behavior: with no waypoints
+                    // the block's behavior idles exactly like a post-mate block (the
+                    // normal state the game handles), so nothing in the parallel flight
+                    // stack gets torn down - deactivating the behavior mid-flight instead
+                    // spun the stack into a frozen world (15:06-15:08).
+                    GameAccess.InvokeOnMainThread(() =>
+                    {
+                        try
+                        {
+                            if (state.EngagedWaypoint != null &&
+                                GameAccess.StopPathRecorderPlayback(yieldGrid, out string recName, out string note))
+                            {
+                                state.RecorderStopped = recName;
+                                Log.Info(null, "DockingAssist: stopped recorder playback for the terminal mate (" + note + ").");
+                            }
+                        }
+                        finally { state.BlockYieldQueued = false; }
+                    }, "AiFlightImprovements.DA.StopPlayback");
                 }
             }
 
@@ -1090,13 +1125,14 @@ internal static class DockingAssist
             if (!Sync.IsServer) return false;
             if (!States.TryGetValue(instance, out State state)) return false;
             if (state.EngagedWaypoint == null || state.RecorderStopped == null) return false;
+            if (ReleaseIfForeignTask(instance, state)) return false;
             return HoldTerminal(instance, config, state);
         }
         catch { return false; }
     }
 
-    // resumePlayback=false leaves the recorder stopped (misaligned release: the caller
-    // queues its own stop and the watchdog replays a fresh approach after its delay).
+    // resumePlayback=false leaves the recorder stopped. Used for misaligned releases
+    // recovered by the watchdog and for foreign tasks that must not restart the old path.
     private static void Release(State state, MyAutopilotComponent instance, bool resumePlayback = true)
     {
         state.EngagedWaypoint = null;

@@ -114,7 +114,7 @@ public static class SmoothThrustPatch
     // A combat block that is merely powered with AI Behavior OFF is never the active
     // component (GetActiveAiComponent(Combat) returns null), so it no longer suppresses
     // smoothing on its own. Null-safe: no grid / grid systems / AI block system -> false.
-    private static bool IsGridCombatActive(MyAutopilotComponent instance)
+    internal static bool IsGridCombatActive(MyAutopilotComponent instance)
     {
         try
         {
